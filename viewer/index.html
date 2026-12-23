@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>橙色短软毛猫 · 动作预览</title>
+<title>3D 模型预览 · 猫 / 蜜蜂</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #e9e7e4; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   #app { position: fixed; inset: 0; }
@@ -11,7 +11,10 @@
   #hint { position: fixed; left: 12px; bottom: 10px; color: #555; font-size: 13px; background: rgba(255,255,255,.6); padding: 4px 8px; border-radius: 6px; pointer-events: none; }
   #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #444; font-size: 15px; }
   #bar { position: fixed; top: 12px; right: 12px; display: flex; gap: 6px; }
-  #bar button, #actions button { border: 1px solid #ccc; background: rgba(255,255,255,.85); border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 14px; color: #333; }
+  #bar button, #actions button, #models button { border: 1px solid #ccc; background: rgba(255,255,255,.85); border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 14px; color: #333; }
+  #models { position: fixed; top: 12px; left: 12px; display: flex; gap: 6px; align-items: center; background: rgba(255,255,255,.55); padding: 6px 8px; border-radius: 10px; }
+  #models span { font-size: 13px; color: #555; padding: 0 4px; }
+  #models button.active { background: #3b6fb6; border-color: #2d5791; color: #fff; }
   #actions { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: rgba(255,255,255,.55); padding: 6px 8px; border-radius: 10px; }
   #actions button { min-width: 72px; }
   #actions button.active { background: #e8762a; border-color: #c95f18; color: #fff; }
@@ -25,14 +28,16 @@
 <body>
 <div id="app"></div>
 <div id="status">正在加载模型…</div>
+<div id="models">
+  <span>模型</span>
+  <button data-model="cat" class="active">猫</button>
+  <button data-model="bee">蜜蜂</button>
+</div>
 <div id="bar">
   <button id="reset">重置视角</button>
   <button id="spin">自动旋转：关</button>
 </div>
 <div id="actions">
-  <button data-clip="Idle" disabled>待机</button>
-  <button data-clip="Walk" disabled>走路</button>
-  <button data-clip="Jump" disabled>跳跃</button>
   <span id="clipinfo"></span>
 </div>
 <div id="hint">拖动旋转 · 滚轮缩放 · 右键平移</div>
@@ -42,7 +47,18 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-const MODEL = './cat-fur-rig.glb';
+// 可切换的模型。defaultClip 为切换后默认播放的动作。
+const MODELS = {
+  cat: {
+    label: '猫', url: './cat-fur-rig.glb', frontSideOnly: true, defaultClip: 'Idle',
+    clips: [ ['Idle', '待机'], ['Walk', '走路'], ['Jump', '跳跃'] ],
+  },
+  bee: {
+    label: '蜜蜂', url: './Bee.glb', frontSideOnly: false, defaultClip: '_bee_idle',
+    clips: [ ['_bee_idle', '待机'], ['_bee_hover', '悬停'], ['_bee_take_off_and_land', '起飞降落'] ],
+  },
+};
+
 const app = document.getElementById('app');
 const statusEl = document.getElementById('status');
 
@@ -106,6 +122,7 @@ function frameModel(obj) {
   obj.position.x -= center.x;
   obj.position.z -= center.z;
   obj.position.y -= box.min.y;
+  obj.updateMatrixWorld(true);
   const b2 = new THREE.Box3().setFromObject(obj);
   const c2 = b2.getCenter(new THREE.Vector3());
   const radius = size.length() / 2;
@@ -120,13 +137,196 @@ function frameModel(obj) {
   controls.maxDistance = dist * 3;
   controls.update();
   home = { pos: camera.position.clone(), target: controls.target.clone() };
+  fitShadowCamera(Math.max(radius, size.y) * 1.6 + 1);
 }
+
+// 阴影相机范围跟随模型大小（蜜蜂展开翅膀后比猫大，原来的固定范围会截出方块状阴影）
+function fitShadowCamera(extent) {
+  const sc = key.shadow.camera;
+  sc.left = -extent; sc.right = extent; sc.top = extent * 1.5; sc.bottom = -extent * 0.5;
+  sc.near = 0.5; sc.far = Math.max(30, key.position.length() + extent * 3);
+  sc.updateProjectionMatrix();
+}
+
+// ---- KHR_materials_pbrSpecularGlossiness (three.js r170 不支持，蜜蜂用的是这种材质) ----
+// 把 diffuse 贴图接到 MeshPhysicalMaterial 的 map 上，specular-glossiness 贴图转成高光强度 / 粗糙度。
+function imageData(tex) {
+  const img = tex.image;
+  const c = document.createElement('canvas');
+  c.width = img.width; c.height = img.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0);
+  return { c, ctx, data: ctx.getImageData(0, 0, c.width, c.height) };
+}
+function canvasTex(c, src, srgb) {
+  const t = new THREE.CanvasTexture(c);
+  t.flipY = src.flipY;
+  t.wrapS = src.wrapS; t.wrapT = src.wrapT;
+  t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  t.needsUpdate = true;
+  return t;
+}
+const BEE_WING_OPACITY = 0.62;
+
+class SpecularGlossinessCompat {
+  constructor(parser) { this.parser = parser; this.name = 'KHR_materials_pbrSpecularGlossiness'; }
+  getMaterialType() { return THREE.MeshPhysicalMaterial; }
+  extendMaterialParams(materialIndex, materialParams) {
+    const def = this.parser.json.materials[materialIndex];
+    const ext = def.extensions && def.extensions.KHR_materials_pbrSpecularGlossiness;
+    if (!ext) return Promise.resolve();
+    const p = this.parser;
+    const pending = [];
+    materialParams.metalness = 0;
+    materialParams.roughness = 1;
+    const df = ext.diffuseFactor || [1, 1, 1, 1];
+    materialParams.color = new THREE.Color().setRGB(df[0], df[1], df[2], THREE.LinearSRGBColorSpace);
+    materialParams.opacity = df[3];
+    let diffuseTex = null, sgTex = null;
+    if (ext.diffuseTexture !== undefined) {
+      pending.push(p.getDependency('texture', ext.diffuseTexture.index).then((t) => {
+        diffuseTex = t; t.colorSpace = THREE.SRGBColorSpace;
+        materialParams.map = t;
+      }));
+    }
+    if (ext.specularGlossinessTexture !== undefined) {
+      pending.push(p.getDependency('texture', ext.specularGlossinessTexture.index).then((t) => { sgTex = t; }));
+    }
+    return Promise.all(pending).then(() => {
+      if (!sgTex) {
+        const sf = ext.specularFactor || [1, 1, 1];
+        materialParams.specularIntensity = Math.max(sf[0], sf[1], sf[2]);
+        materialParams.roughness = 1 - (ext.glossinessFactor ?? 1);
+        return;
+      }
+      const sg = imageData(sgTex);
+      const w = sg.c.width, h = sg.c.height;
+      const s = sg.data.data;
+      // 粗糙度 = 1 - glossiness（glossiness 在 alpha 通道）
+      const rc = document.createElement('canvas'); rc.width = w; rc.height = h;
+      const rctx = rc.getContext('2d'); const rd = rctx.createImageData(w, h);
+      // 高光强度：specular 颜色的最大值
+      const sc = document.createElement('canvas'); sc.width = w; sc.height = h;
+      const sctx = sc.getContext('2d'); const sd = sctx.createImageData(w, h);
+      for (let i = 0; i < s.length; i += 4) {
+        const r = 255 - s[i + 3];
+        rd.data[i] = r; rd.data[i + 1] = r; rd.data[i + 2] = r; rd.data[i + 3] = 255;
+        const sp = Math.max(s[i], s[i + 1], s[i + 2]);
+        sd.data[i] = sp; sd.data[i + 1] = sp; sd.data[i + 2] = sp; sd.data[i + 3] = 255;
+      }
+      rctx.putImageData(rd, 0, 0); sctx.putImageData(sd, 0, 0);
+      materialParams.roughnessMap = canvasTex(rc, sgTex, false);
+      materialParams.specularIntensityMap = canvasTex(sc, sgTex, false);
+      materialParams.specularIntensity = 1;
+
+      if (diffuseTex && materialParams.opacity >= 1) {
+        // 翅膀是 UV 岛：diffuse 为浅色、specular-glossiness 的 alpha 很高（很光滑）。
+        // 原文件没有透明通道，这里按这个特征识别翅膀区域，给它半透明，接近 3D 查看器里的效果。
+        const dd = imageData(diffuseTex).data.data;
+        const dw = diffuseTex.image.width, dh = diffuseTex.image.height;
+        const wing = new Uint8Array(w * h);
+        let wingCount = 0;
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4;
+          const dx = Math.min(dw - 1, Math.floor(x * dw / w)), dy = Math.min(dh - 1, Math.floor(y * dh / h));
+          const j = (dy * dw + dx) * 4;
+          const lum = 0.2126 * dd[j] + 0.7152 * dd[j + 1] + 0.0722 * dd[j + 2];
+          const sat = Math.max(dd[j], dd[j + 1], dd[j + 2]) - Math.min(dd[j], dd[j + 1], dd[j + 2]);
+          if (s[i + 3] >= 200 && lum > 110 && sat < 90) { wing[y * w + x] = 1; wingCount++; }
+        }
+        window.__beeWingTexels = wingCount;
+        if (wingCount > 0) {
+          const dc = document.createElement('canvas'); dc.width = dw; dc.height = dh;
+          const dctx = dc.getContext('2d', { willReadFrequently: true });
+          dctx.drawImage(diffuseTex.image, 0, 0);
+          const dimg = dctx.getImageData(0, 0, dw, dh);
+          for (let y = 0; y < dh; y++) for (let x = 0; x < dw; x++) {
+            const sx = Math.min(w - 1, Math.floor(x * w / dw)), sy = Math.min(h - 1, Math.floor(y * h / dh));
+            if (wing[sy * w + sx]) dimg.data[(y * dw + x) * 4 + 3] = Math.round(255 * BEE_WING_OPACITY);
+          }
+          dctx.putImageData(dimg, 0, 0);
+          const nt = canvasTex(dc, diffuseTex, true);
+          nt.flipY = false; // canvas 已经按图片原始方向绘制
+          materialParams.map = nt;
+          materialParams.transparent = true;
+          materialParams.depthWrite = true;
+        }
+      }
+    });
+  }
+}
+
+const loader = new GLTFLoader();
+loader.register((parser) => new SpecularGlossinessCompat(parser));
+
+// ---- auto blink (independent of the clip being played) ----
+const blink = {
+  bones: [], rest: [], amount: 0, phase: 'wait', t: 0, next: 1.2 + Math.random() * 1.5,
+  dur: 0.16, queue: 0, count: 0, log: [], openDeg: -140, force: null,
+};
+window.__blink = blink;
+function setupBlink(model) {
+  const found = [];
+  model.traverse((o) => {
+    if (o.isBone && /^Eyelid[._]?[LR]$/.test(o.name)) found.push(o);
+  });
+  blink.bones = found;
+  blink.rest = found.map((b) => b.quaternion.clone());
+  blink.names = found.map((b) => b.name);
+  applyBlink(0);
+}
+function applyBlink(amount) {
+  blink.amount = amount;
+  const ang = THREE.MathUtils.degToRad(blink.openDeg * (1 - amount));
+  const q = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), ang);
+  blink.bones.forEach((b, i) => b.quaternion.copy(blink.rest[i]).multiply(q));
+}
+function ease(x) { return x < 0.5 ? 2 * x * x : 1 - Math.pow(-2 * x + 2, 2) / 2; }
+function updateBlink(dt, now) {
+  if (!blink.bones.length) return;
+  if (blink.force !== null && blink.force !== undefined) { applyBlink(blink.force); return; }
+  blink.t += dt;
+  let amount = 0;
+  if (blink.phase === 'wait') {
+    if (blink.t >= blink.next) {
+      blink.phase = 'blink'; blink.t = 0;
+      blink.dur = 0.12 + Math.random() * 0.07; // closed cycle about 0.12-0.19 s
+      blink.queue = Math.random() < 0.22 ? 1 : 0; // sometimes blink twice
+      blink.count++;
+      blink.log.push({ t: +now.toFixed(2), clip: window.__currentClip, dbl: blink.queue === 1 });
+      if (blink.log.length > 50) blink.log.shift();
+    }
+  }
+  if (blink.phase === 'blink') {
+    const u = blink.t / blink.dur;
+    if (u >= 1) {
+      if (blink.queue > 0) { blink.queue--; blink.t = -0.07; amount = 0; }
+      else {
+        blink.phase = 'wait'; blink.t = 0;
+        blink.next = 2 + Math.random() * 3; // 2-5 s
+        amount = 0;
+      }
+    } else if (blink.t < 0) {
+      amount = 0;
+    } else {
+      // close fast (45%), hold (10%), open (45%)
+      if (u < 0.45) amount = ease(u / 0.45);
+      else if (u < 0.55) amount = 1;
+      else amount = 1 - ease((u - 0.55) / 0.45);
+    }
+  }
+  applyBlink(amount);
+}
+
+let blinkReady = false;
+const blinkCatBones = { bones: null, rest: null, names: null };
 
 // ---- animation ----
 let mixer = null;
-const actions = {};
+let actions = {};
 let current = null;
-const clipButtons = Array.from(document.querySelectorAll('#actions button'));
+let clipButtons = [];
+const actionsEl = document.getElementById('actions');
 const clipInfo = document.getElementById('clipinfo');
 
 function playClip(name) {
@@ -148,15 +348,70 @@ function playClip(name) {
 }
 window.__playClip = playClip;
 
-new GLTFLoader().load(MODEL, (gltf) => {
+function buildClipButtons(key, clips) {
+  clipButtons.forEach((b) => b.remove());
+  clipButtons = [];
+  const names = clips.map((c) => c.name);
+  for (const [clip, label] of MODELS[key].clips) {
+    const b = document.createElement('button');
+    b.dataset.clip = clip;
+    b.textContent = label;
+    b.disabled = !names.includes(clip);
+    b.onclick = () => playClip(clip);
+    actionsEl.insertBefore(b, clipInfo);
+    clipButtons.push(b);
+  }
+  // 模型里有但没列在上面的动作，也补一个按钮
+  for (const n of names) {
+    if (MODELS[key].clips.some(([c]) => c === n)) continue;
+    const b = document.createElement('button');
+    b.dataset.clip = n; b.textContent = n;
+    b.onclick = () => playClip(n);
+    actionsEl.insertBefore(b, clipInfo);
+    clipButtons.push(b);
+  }
+}
+
+// ---- model switching ----
+const cache = {};
+let currentModel = null;   // { key, root, mixer }
+let shownKey = null;
+let requestId = 0;
+const modelButtons = Array.from(document.querySelectorAll('#models button'));
+
+function disposeRoot(root) {
+  root.traverse((o) => {
+    if (o.isMesh) {
+      o.geometry.dispose();
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => m && m.dispose());
+    }
+  });
+}
+
+function showModel(key, gltf) {
+  // 移除旧模型，保证场景里只有一个模型
+  if (currentModel) {
+    if (currentModel.mixer) { currentModel.mixer.stopAllAction(); currentModel.mixer.uncacheRoot(currentModel.mixer.getRoot()); }
+    scene.remove(currentModel.root);
+    currentModel = null;
+  }
+  mixer = null; actions = {}; current = null;
+  // 切换期间先停用眨眼，避免操作到已移出场景的猫
+  blink.bones = [];
   const model = gltf.scene;
+  const cfg = MODELS[key];
   let skinned = 0;
   model.traverse((o) => {
     if (o.isMesh) {
       o.castShadow = true; o.receiveShadow = true;
       if (o.isSkinnedMesh) { skinned++; o.frustumCulled = false; }
       const mats = Array.isArray(o.material) ? o.material : [o.material];
-      mats.forEach((m) => { if (m) { m.side = THREE.FrontSide; } });
+      mats.forEach((m) => {
+        if (!m) return;
+        if (cfg.frontSideOnly) m.side = THREE.FrontSide;
+        if (m.transparent) { m.depthWrite = false; }
+      });
     }
   });
   scene.add(model);
@@ -164,34 +419,70 @@ new GLTFLoader().load(MODEL, (gltf) => {
 
   const clips = gltf.animations || [];
   window.__clipNames = clips.map((c) => c.name);
+  buildClipButtons(key, clips);
   if (clips.length) {
     mixer = new THREE.AnimationMixer(model);
     clips.forEach((c) => { actions[c.name] = mixer.clipAction(c); actions[c.name].setLoop(THREE.LoopRepeat, Infinity); });
     window.__actions = actions;
     window.__mixer = mixer;
-    clipButtons.forEach((b) => {
-      const ok = !!actions[b.dataset.clip];
-      b.disabled = !ok;
-      if (ok) b.onclick = () => playClip(b.dataset.clip);
-    });
-    if (!playClip('Idle')) {
+    if (!playClip(cfg.defaultClip)) {
       const first = clips[0].name;
       actions[first].play(); current = actions[first];
     }
   } else {
     clipInfo.textContent = '模型里没有动画';
   }
+  // ---- auto blink（只作用在猫上）----
+  if (key === 'cat') {
+    if (!blinkReady) {
+      setupBlink(model);
+      blinkCatBones.bones = blink.bones; blinkCatBones.rest = blink.rest; blinkCatBones.names = blink.names;
+      blinkReady = blink.bones.length > 0;
+    } else {
+      // 切回猫：复用第一次记录的静止姿态，不能重新记录（此时可能正在闭眼）
+      blink.bones = blinkCatBones.bones; blink.rest = blinkCatBones.rest; blink.names = blinkCatBones.names;
+      applyBlink(blink.amount);
+    }
+  } else {
+    blink.bones = [];
+  }
+  window.__blinkActive = key === 'cat' && blink.bones.length > 0;
+  currentModel = { key, root: model, mixer };
+  shownKey = key;
   window.__skinnedCount = skinned;
+  window.__currentModel = key;
+  window.__meshCount = 0; model.traverse(o => { if (o.isMesh) window.__meshCount++; });
+  window.__sceneModels = scene.children.filter((o) => o !== ground && !o.isLight).length;
+  modelButtons.forEach((b) => b.classList.toggle('active', b.dataset.model === key));
+  document.title = '3D 模型预览 · ' + cfg.label;
   statusEl.style.display = 'none';
   window.__modelLoaded = true;
-  window.__meshCount = 0; model.traverse(o => { if (o.isMesh) window.__meshCount++; });
-}, (e) => {
-  if (e.total) statusEl.textContent = '正在加载模型… ' + Math.round(e.loaded / e.total * 100) + '%';
-}, (err) => {
-  statusEl.textContent = '模型加载失败';
-  window.__modelError = String(err);
-  console.error(err);
-});
+}
+
+function switchModel(key) {
+  if (!MODELS[key]) return;
+  const id = ++requestId;
+  window.__modelLoaded = false;
+  if (cache[key]) { showModel(key, cache[key]); return; }
+  statusEl.style.display = 'flex';
+  statusEl.textContent = '正在加载' + MODELS[key].label + '…';
+  loader.load(MODELS[key].url, (gltf) => {
+    cache[key] = gltf;
+    if (id !== requestId) return; // 已经切到别的模型
+    showModel(key, gltf);
+  }, (e) => {
+    if (id === requestId && e.total) statusEl.textContent = '正在加载' + MODELS[key].label + '… ' + Math.round(e.loaded / e.total * 100) + '%';
+  }, (err) => {
+    if (id !== requestId) return;
+    statusEl.textContent = MODELS[key].label + '加载失败';
+    window.__modelError = String(err);
+    console.error(err);
+  });
+}
+window.__switchModel = switchModel;
+modelButtons.forEach((b) => { b.onclick = () => switchModel(b.dataset.model); });
+
+switchModel('cat');
 
 document.getElementById('reset').onclick = () => {
   if (!home) return;
@@ -210,6 +501,7 @@ const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   if (mixer) mixer.update(dt);
+  updateBlink(dt, clock.elapsedTime);
   controls.update();
   renderer.render(scene, camera);
 });
