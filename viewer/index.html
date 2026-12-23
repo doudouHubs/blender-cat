@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>橙色卡通猫 · 3D 预览</title>
+<title>橙色短软毛猫 · 动作预览</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #e9e7e4; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
   #app { position: fixed; inset: 0; }
@@ -11,7 +11,12 @@
   #hint { position: fixed; left: 12px; bottom: 10px; color: #555; font-size: 13px; background: rgba(255,255,255,.6); padding: 4px 8px; border-radius: 6px; pointer-events: none; }
   #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #444; font-size: 15px; }
   #bar { position: fixed; top: 12px; right: 12px; display: flex; gap: 6px; }
-  #bar button { border: 1px solid #ccc; background: rgba(255,255,255,.85); border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+  #bar button, #actions button { border: 1px solid #ccc; background: rgba(255,255,255,.85); border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 14px; color: #333; }
+  #actions { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; gap: 8px; align-items: center; background: rgba(255,255,255,.55); padding: 6px 8px; border-radius: 10px; }
+  #actions button { min-width: 72px; }
+  #actions button.active { background: #e8762a; border-color: #c95f18; color: #fff; }
+  #actions button:disabled { opacity: .5; cursor: default; }
+  #clipinfo { font-size: 12px; color: #555; padding: 0 4px; }
 </style>
 <script type="importmap">
 { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
@@ -22,7 +27,13 @@
 <div id="status">正在加载模型…</div>
 <div id="bar">
   <button id="reset">重置视角</button>
-  <button id="spin">自动旋转：开</button>
+  <button id="spin">自动旋转：关</button>
+</div>
+<div id="actions">
+  <button data-clip="Idle" disabled>待机</button>
+  <button data-clip="Walk" disabled>走路</button>
+  <button data-clip="Jump" disabled>跳跃</button>
+  <span id="clipinfo"></span>
 </div>
 <div id="hint">拖动旋转 · 滚轮缩放 · 右键平移</div>
 <script type="module">
@@ -31,7 +42,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 
-const MODEL = './cat-fur.glb';
+const MODEL = './cat-fur-rig.glb';
 const app = document.getElementById('app');
 const statusEl = document.getElementById('status');
 
@@ -80,7 +91,7 @@ scene.add(ground);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.autoRotate = true;
+controls.autoRotate = false;
 controls.autoRotateSpeed = 1.2;
 controls.maxPolarAngle = Math.PI * 0.52;
 controls.minDistance = 1.5;
@@ -98,8 +109,10 @@ function frameModel(obj) {
   const b2 = new THREE.Box3().setFromObject(obj);
   const c2 = b2.getCenter(new THREE.Vector3());
   const radius = size.length() / 2;
-  const dist = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
+  // a bit of extra room so the jump stays in frame
+  const dist = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.12;
   const dir = new THREE.Vector3(0.45, 0.22, 1).normalize();
+  c2.y += size.y * 0.06;
   camera.position.copy(c2).addScaledVector(dir, dist);
   camera.near = dist / 100; camera.far = dist * 20; camera.updateProjectionMatrix();
   controls.target.copy(c2);
@@ -109,17 +122,66 @@ function frameModel(obj) {
   home = { pos: camera.position.clone(), target: controls.target.clone() };
 }
 
+// ---- animation ----
+let mixer = null;
+const actions = {};
+let current = null;
+const clipButtons = Array.from(document.querySelectorAll('#actions button'));
+const clipInfo = document.getElementById('clipinfo');
+
+function playClip(name) {
+  const next = actions[name];
+  if (!next) return false;
+  next.reset();
+  next.setLoop(THREE.LoopRepeat, Infinity);
+  next.clampWhenFinished = false;
+  next.enabled = true;
+  next.setEffectiveTimeScale(1);
+  next.setEffectiveWeight(1);
+  next.play();
+  if (current && current !== next) current.crossFadeTo(next, 0.25, false);
+  current = next;
+  clipButtons.forEach((b) => b.classList.toggle('active', b.dataset.clip === name));
+  clipInfo.textContent = '';
+  window.__currentClip = name;
+  return true;
+}
+window.__playClip = playClip;
+
 new GLTFLoader().load(MODEL, (gltf) => {
   const model = gltf.scene;
+  let skinned = 0;
   model.traverse((o) => {
     if (o.isMesh) {
       o.castShadow = true; o.receiveShadow = true;
+      if (o.isSkinnedMesh) { skinned++; o.frustumCulled = false; }
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       mats.forEach((m) => { if (m) { m.side = THREE.FrontSide; } });
     }
   });
   scene.add(model);
   frameModel(model);
+
+  const clips = gltf.animations || [];
+  window.__clipNames = clips.map((c) => c.name);
+  if (clips.length) {
+    mixer = new THREE.AnimationMixer(model);
+    clips.forEach((c) => { actions[c.name] = mixer.clipAction(c); actions[c.name].setLoop(THREE.LoopRepeat, Infinity); });
+    window.__actions = actions;
+    window.__mixer = mixer;
+    clipButtons.forEach((b) => {
+      const ok = !!actions[b.dataset.clip];
+      b.disabled = !ok;
+      if (ok) b.onclick = () => playClip(b.dataset.clip);
+    });
+    if (!playClip('Idle')) {
+      const first = clips[0].name;
+      actions[first].play(); current = actions[first];
+    }
+  } else {
+    clipInfo.textContent = '模型里没有动画';
+  }
+  window.__skinnedCount = skinned;
   statusEl.style.display = 'none';
   window.__modelLoaded = true;
   window.__meshCount = 0; model.traverse(o => { if (o.isMesh) window.__meshCount++; });
@@ -144,7 +206,10 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
+const clock = new THREE.Clock();
 renderer.setAnimationLoop(() => {
+  const dt = clock.getDelta();
+  if (mixer) mixer.update(dt);
   controls.update();
   renderer.render(scene, camera);
 });
