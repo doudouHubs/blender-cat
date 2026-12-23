@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>橙色卡通猫 · 3D 预览</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #e9e7e4; font-family: system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #app { position: fixed; inset: 0; }
+  canvas { display: block; }
+  #hint { position: fixed; left: 12px; bottom: 10px; color: #555; font-size: 13px; background: rgba(255,255,255,.6); padding: 4px 8px; border-radius: 6px; pointer-events: none; }
+  #status { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #444; font-size: 15px; }
+  #bar { position: fixed; top: 12px; right: 12px; display: flex; gap: 6px; }
+  #bar button { border: 1px solid #ccc; background: rgba(255,255,255,.85); border-radius: 6px; padding: 5px 10px; cursor: pointer; font-size: 13px; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
+</script>
+</head>
+<body>
+<div id="app"></div>
+<div id="status">正在加载模型…</div>
+<div id="bar">
+  <button id="reset">重置视角</button>
+  <button id="spin">自动旋转：开</button>
+</div>
+<div id="hint">拖动旋转 · 滚轮缩放 · 右键平移</div>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+const MODEL = './cat-fur.glb';
+const app = document.getElementById('app');
+const statusEl = document.getElementById('status');
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+app.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xe9e7e4);
+
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.05, 200);
+
+const hemi = new THREE.HemisphereLight(0xffffff, 0xb9b3aa, 0.6);
+scene.add(hemi);
+const key = new THREE.DirectionalLight(0xfff4e6, 2.2);
+key.position.set(4, 7, 5);
+key.castShadow = true;
+key.shadow.mapSize.set(2048, 2048);
+key.shadow.camera.near = 0.5; key.shadow.camera.far = 30;
+key.shadow.camera.left = -4; key.shadow.camera.right = 4;
+key.shadow.camera.top = 6; key.shadow.camera.bottom = -2;
+key.shadow.bias = -0.0005;
+key.shadow.radius = 4;
+scene.add(key);
+const fill = new THREE.DirectionalLight(0xe6eeff, 0.7);
+fill.position.set(-5, 3, 3);
+scene.add(fill);
+const rim = new THREE.DirectionalLight(0xffffff, 1.0);
+rim.position.set(-1, 5, -6);
+scene.add(rim);
+
+const ground = new THREE.Mesh(new THREE.CircleGeometry(30, 64), new THREE.ShadowMaterial({ opacity: 0.18 }));
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.08;
+controls.autoRotate = true;
+controls.autoRotateSpeed = 1.2;
+controls.maxPolarAngle = Math.PI * 0.52;
+controls.minDistance = 1.5;
+controls.maxDistance = 20;
+
+let home = null;
+function frameModel(obj) {
+  const box = new THREE.Box3().setFromObject(obj);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  // put model on the ground, centered at origin
+  obj.position.x -= center.x;
+  obj.position.z -= center.z;
+  obj.position.y -= box.min.y;
+  const b2 = new THREE.Box3().setFromObject(obj);
+  const c2 = b2.getCenter(new THREE.Vector3());
+  const radius = size.length() / 2;
+  const dist = radius / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
+  const dir = new THREE.Vector3(0.45, 0.22, 1).normalize();
+  camera.position.copy(c2).addScaledVector(dir, dist);
+  camera.near = dist / 100; camera.far = dist * 20; camera.updateProjectionMatrix();
+  controls.target.copy(c2);
+  controls.minDistance = radius * 0.6;
+  controls.maxDistance = dist * 3;
+  controls.update();
+  home = { pos: camera.position.clone(), target: controls.target.clone() };
+}
+
+new GLTFLoader().load(MODEL, (gltf) => {
+  const model = gltf.scene;
+  model.traverse((o) => {
+    if (o.isMesh) {
+      o.castShadow = true; o.receiveShadow = true;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach((m) => { if (m) { m.side = THREE.FrontSide; } });
+    }
+  });
+  scene.add(model);
+  frameModel(model);
+  statusEl.style.display = 'none';
+  window.__modelLoaded = true;
+  window.__meshCount = 0; model.traverse(o => { if (o.isMesh) window.__meshCount++; });
+}, (e) => {
+  if (e.total) statusEl.textContent = '正在加载模型… ' + Math.round(e.loaded / e.total * 100) + '%';
+}, (err) => {
+  statusEl.textContent = '模型加载失败';
+  window.__modelError = String(err);
+  console.error(err);
+});
+
+document.getElementById('reset').onclick = () => {
+  if (!home) return;
+  camera.position.copy(home.pos); controls.target.copy(home.target); controls.update();
+};
+const spinBtn = document.getElementById('spin');
+spinBtn.onclick = () => { controls.autoRotate = !controls.autoRotate; spinBtn.textContent = '自动旋转：' + (controls.autoRotate ? '开' : '关'); };
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+renderer.setAnimationLoop(() => {
+  controls.update();
+  renderer.render(scene, camera);
+});
+</script>
+</body>
+</html>
